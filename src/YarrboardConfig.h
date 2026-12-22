@@ -95,6 +95,11 @@
   #define YB_BOOT_PIN 0
 #endif
 
+// client mode: how often to restart the WiFi connection while it is down
+#ifndef YB_WIFI_RECONNECT_INTERVAL_MS
+  #define YB_WIFI_RECONNECT_INTERVAL_MS 60000
+#endif
+
 #ifndef YB_MAX_CONTROLLERS
   #define YB_MAX_CONTROLLERS 30
 #endif
