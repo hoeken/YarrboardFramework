@@ -78,19 +78,24 @@ void YarrboardApp::_handleImprov()
     char error[128];
     config.saveConfig(error, sizeof(error));
 
-    YBP.println("Re-starting failed controllers.");
-    for (const ControllerEntry& entry : _controllers) {
-      if (!entry.controller->isStarted()) {
-        if (entry.controller->start())
-          YBP.printf("✅ %s setup OK\n", entry.controller->getName());
-        else
-          YBP.printf("❌ %s setup FAILED\n", entry.controller->getName());
-      }
-    }
+    startFailedControllers();
 
     // we're totally done now.
     network.setImprovDone(false);
     YBP.println("First Boot Setup Complete.");
+  }
+}
+
+void YarrboardApp::startFailedControllers()
+{
+  YBP.println("Re-starting failed controllers.");
+  for (const ControllerEntry& entry : _controllers) {
+    if (!entry.controller->isStarted()) {
+      if (entry.controller->start())
+        YBP.printf("✅ %s setup OK\n", entry.controller->getName());
+      else
+        YBP.printf("❌ %s setup FAILED\n", entry.controller->getName());
+    }
   }
 }
 

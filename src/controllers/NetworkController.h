@@ -102,6 +102,11 @@ class NetworkController : public BaseController
     unsigned long _wifiOutageStart = 0;
     unsigned long _wifiLastAttempt = 0;
     bool _wifiOutageActive = false;
+
+    // booted in client mode without WiFi: start the services once it is up
+    bool _bootWithoutWifi = false;
+    bool _bootPressed = false;
+    unsigned long _bootPressStart = 0;
     bool _mdnsStarted = false;
 
     // for making a captive portal
@@ -117,7 +122,7 @@ class NetworkController : public BaseController
     void startMDNS();
     void applyStaticIP();
     void wifiWatchdog();
-    void waitForBootPress();
+    void checkBootPress();
 
     static void _onImprovErrorStatic(ImprovTypes::Error err);
     static void _onImprovConnectedStatic(const char* ssid, const char* password);

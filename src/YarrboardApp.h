@@ -103,6 +103,9 @@ class YarrboardApp
 
     void playMelody(const char* melody);
 
+    // start the controllers whose setup() failed, e.g. for lack of WiFi
+    void startFailedControllers();
+
   private:
     WebsocketPrint networkLogger;
 

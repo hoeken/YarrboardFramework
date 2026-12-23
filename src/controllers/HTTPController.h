@@ -80,8 +80,8 @@ class HTTPController : public BaseController
     PsychicHttpServer* redirectServer = nullptr;
     PsychicWebSocketHandler websocketHandler;
     char last_modified[50];
-    QueueHandle_t wsRequests;
-    SemaphoreHandle_t sendMutex;
+    QueueHandle_t wsRequests = nullptr;
+    SemaphoreHandle_t sendMutex = nullptr;
 
     struct CStringCompare {
         bool operator()(const char* a, const char* b) const

@@ -62,8 +62,20 @@ void NetworkController::loop()
     return;
   }
 
-  if (!strcmp(_config.wifi_mode, "client"))
+  if (!strcmp(_config.wifi_mode, "client")) {
     wifiWatchdog();
+
+    if (_bootWithoutWifi) {
+      checkBootPress();
+
+      if (WiFi.isConnected()) {
+        _bootWithoutWifi = false;
+        _app.setStatusColor(CRGB::Green);
+        startServices();
+        _app.startFailedControllers();
+      }
+    }
+  }
 }
 
 // The core's auto-reconnect gives up on disconnect reasons it does not treat
@@ -239,8 +251,13 @@ void NetworkController::setupWifi()
     // try and connect
     if (connectToWifi(_config.wifi_ssid, _config.wifi_pass))
       startServices();
-    else
-      waitForBootPress();
+    else {
+      // Don't wait here: the app and the hardware it controls must keep
+      // running. loop() retries the connection, and starts the services
+      // that need it once it is up.
+      _bootWithoutWifi = true;
+      YBP.println("[WiFi] No connection at boot, retrying in the background");
+    }
   }
   // default to AP mode.
   else {
@@ -257,36 +274,29 @@ void NetworkController::setupWifi()
   }
 }
 
-void NetworkController::waitForBootPress()
+// Holding the boot button for 5 seconds while the board waits for WiFi
+// resets it to first boot (Improv). Called from loop(), never blocks.
+void NetworkController::checkBootPress()
 {
-  unsigned long pressStartTime = 0;
-  bool buttonPressed = false;
+  // Read the boot pin (LOW when pressed)
+  if (digitalRead(YB_BOOT_PIN) != LOW) {
+    _bootPressed = false;
+    return;
+  }
 
-  while (true) {
-    // Read the boot pin (LOW when pressed)
-    if (digitalRead(YB_BOOT_PIN) == LOW) {
-      if (!buttonPressed) {
-        // Button just pressed, record the time
-        buttonPressed = true;
-        pressStartTime = millis();
-      } else {
-        // Button is being held, check if 5 seconds have elapsed
-        if (millis() - pressStartTime >= 5000) {
-          YBP.println("Boot button held for 5 seconds - resetting to first boot");
-          _cfg.setFirstBoot(true);
+  if (!_bootPressed) {
+    _bootPressed = true;
+    _bootPressStart = millis();
+    return;
+  }
 
-          char error[128];
-          _cfg.saveConfig(error, sizeof(error));
-          ESP.restart();
-        }
-      }
-    } else {
-      // Button released, reset the tracking
-      buttonPressed = false;
-    }
+  if (millis() - _bootPressStart >= 5000) {
+    YBP.println("Boot button held for 5 seconds - resetting to first boot");
+    _cfg.setFirstBoot(true);
 
-    delay(100);
-    yield();
+    char error[128];
+    _cfg.saveConfig(error, sizeof(error));
+    ESP.restart();
   }
 }
 
