@@ -59,7 +59,67 @@ void NetworkController::loop()
 {
   if (_cfg.isFirstBoot()) {
     improvSerial.handleSerial();
+    return;
   }
+
+  if (!strcmp(_config.wifi_mode, "client")) {
+    wifiWatchdog();
+
+    if (_bootWithoutWifi) {
+      checkBootPress();
+
+      if (WiFi.isConnected()) {
+        _bootWithoutWifi = false;
+        _app.setStatusColor(CRGB::Green);
+        startServices();
+        _app.startFailedControllers();
+      }
+    }
+  }
+}
+
+// The core's auto-reconnect gives up on disconnect reasons it does not treat
+// as transient (for example an auth failure while the router is still
+// booting), and connectToWifi() switches WiFi off after a failed attempt.
+// Nothing would ever try again, so restart the connection every
+// YB_WIFI_RECONNECT_INTERVAL_MS while it is down. Never blocks.
+void NetworkController::wifiWatchdog()
+{
+  unsigned long now = millis();
+
+  if (WiFi.status() == WL_CONNECTED) {
+    if (_wifiOutageActive) {
+      _wifiOutageActive = false;
+      _wifiLastOutageMs = now - _wifiOutageStart;
+      YBP.printf("[WiFi] Reconnected after %lu s\n", _wifiLastOutageMs / 1000);
+    }
+    return;
+  }
+
+  if (!_wifiOutageActive) {
+    _wifiOutageActive = true;
+    _wifiOutageStart = now;
+    _wifiLastAttempt = now;
+    _wifiOutageCount++;
+    YBP.println("[WiFi] Connection lost");
+    return;
+  }
+
+  if (now - _wifiLastAttempt < YB_WIFI_RECONNECT_INTERVAL_MS)
+    return;
+
+  _wifiLastAttempt = now;
+  _wifiReconnectCount++;
+  YBP.printf("[WiFi] Down for %lu s, reconnecting (#%lu)\n", (now - _wifiOutageStart) / 1000, _wifiReconnectCount);
+
+  // WiFi may be off after a failed connectToWifi(), so switch it back on.
+  WiFi.setHostname(_config.local_hostname);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.setSleep(false);
+  WiFi.disconnect(false, false, 0);
+  applyStaticIP();
+  WiFi.begin(_config.wifi_ssid, _config.wifi_pass);
 }
 
 bool NetworkController::sanitizeConfigHook(JsonVariant config, char* error, size_t len)
@@ -177,6 +237,13 @@ void NetworkController::generateConfigHook(JsonVariant output, UserRole role, Co
   }
 }
 
+void NetworkController::generateStatsHook(JsonVariant output)
+{
+  output["wifi_outage_count"] = _wifiOutageCount;
+  output["wifi_reconnect_count"] = _wifiReconnectCount;
+  output["wifi_last_outage_seconds"] = _wifiLastOutageMs / 1000;
+}
+
 void NetworkController::setupWifi()
 {
   // which mode do we want?
@@ -184,8 +251,13 @@ void NetworkController::setupWifi()
     // try and connect
     if (connectToWifi(_config.wifi_ssid, _config.wifi_pass))
       startServices();
-    else
-      waitForBootPress();
+    else {
+      // Don't wait here: the app and the hardware it controls must keep
+      // running. loop() retries the connection, and starts the services
+      // that need it once it is up.
+      _bootWithoutWifi = true;
+      YBP.println("[WiFi] No connection at boot, retrying in the background");
+    }
   }
   // default to AP mode.
   else {
@@ -202,36 +274,29 @@ void NetworkController::setupWifi()
   }
 }
 
-void NetworkController::waitForBootPress()
+// Holding the boot button for 5 seconds while the board waits for WiFi
+// resets it to first boot (Improv). Called from loop(), never blocks.
+void NetworkController::checkBootPress()
 {
-  unsigned long pressStartTime = 0;
-  bool buttonPressed = false;
+  // Read the boot pin (LOW when pressed)
+  if (digitalRead(YB_BOOT_PIN) != LOW) {
+    _bootPressed = false;
+    return;
+  }
 
-  while (true) {
-    // Read the boot pin (LOW when pressed)
-    if (digitalRead(YB_BOOT_PIN) == LOW) {
-      if (!buttonPressed) {
-        // Button just pressed, record the time
-        buttonPressed = true;
-        pressStartTime = millis();
-      } else {
-        // Button is being held, check if 5 seconds have elapsed
-        if (millis() - pressStartTime >= 5000) {
-          YBP.println("Boot button held for 5 seconds - resetting to first boot");
-          _cfg.setFirstBoot(true);
+  if (!_bootPressed) {
+    _bootPressed = true;
+    _bootPressStart = millis();
+    return;
+  }
 
-          char error[128];
-          _cfg.saveConfig(error, sizeof(error));
-          ESP.restart();
-        }
-      }
-    } else {
-      // Button released, reset the tracking
-      buttonPressed = false;
-    }
+  if (millis() - _bootPressStart >= 5000) {
+    YBP.println("Boot button held for 5 seconds - resetting to first boot");
+    _cfg.setFirstBoot(true);
 
-    delay(100);
-    yield();
+    char error[128];
+    _cfg.saveConfig(error, sizeof(error));
+    ESP.restart();
   }
 }
 
@@ -255,23 +320,7 @@ bool NetworkController::connectToWifi(const char* ssid, const char* pass)
   WiFi.setSleep(false); // optional but usually helps reliability
 
   // apply static IP config before connecting, if requested
-  if (_config.wifi_use_static_ip) {
-    IPAddress ip, gw, sn, dns1, dns2;
-    ip.fromString(_config.wifi_static_ip);
-    gw.fromString(_config.wifi_gateway);
-    sn.fromString(_config.wifi_subnet);
-
-    dns1.fromString(strlen(_config.wifi_dns1) > 0 ? _config.wifi_dns1 : _config.wifi_gateway);
-    dns2.fromString(strlen(_config.wifi_dns2) > 0 ? _config.wifi_dns2 : _config.wifi_gateway);
-    WiFi.config(ip, gw, sn, dns1, dns2);
-
-    YBP.printf("[WiFi] Static IP: %s / GW: %s / SN: %s / DNS1: %s / DNS2: %s\n",
-      _config.wifi_static_ip,
-      _config.wifi_gateway,
-      _config.wifi_subnet,
-      strlen(_config.wifi_dns1) > 0 ? _config.wifi_dns1 : _config.wifi_gateway,
-      strlen(_config.wifi_dns2) > 0 ? _config.wifi_dns2 : _config.wifi_gateway);
-  }
+  applyStaticIP();
 
   // How long to try for?
   int tryDuration = 15000;
@@ -316,6 +365,28 @@ bool NetworkController::connectToWifi(const char* ssid, const char* pass)
   _app.setStatusColor(CRGB::Red);
 
   return false;
+}
+
+void NetworkController::applyStaticIP()
+{
+  if (!_config.wifi_use_static_ip)
+    return;
+
+  IPAddress ip, gw, sn, dns1, dns2;
+  ip.fromString(_config.wifi_static_ip);
+  gw.fromString(_config.wifi_gateway);
+  sn.fromString(_config.wifi_subnet);
+
+  dns1.fromString(strlen(_config.wifi_dns1) > 0 ? _config.wifi_dns1 : _config.wifi_gateway);
+  dns2.fromString(strlen(_config.wifi_dns2) > 0 ? _config.wifi_dns2 : _config.wifi_gateway);
+  WiFi.config(ip, gw, sn, dns1, dns2);
+
+  YBP.printf("[WiFi] Static IP: %s / GW: %s / SN: %s / DNS1: %s / DNS2: %s\n",
+    _config.wifi_static_ip,
+    _config.wifi_gateway,
+    _config.wifi_subnet,
+    strlen(_config.wifi_dns1) > 0 ? _config.wifi_dns1 : _config.wifi_gateway,
+    strlen(_config.wifi_dns2) > 0 ? _config.wifi_dns2 : _config.wifi_gateway);
 }
 
 void NetworkController::startMDNS()

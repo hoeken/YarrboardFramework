@@ -76,6 +76,7 @@ class NetworkController : public BaseController
     bool sanitizeConfigHook(JsonVariant config, char* error, size_t len) override;
     void loadConfigHook(JsonVariantConst config) override;
     void generateConfigHook(JsonVariant output, UserRole role, ConfigPurpose purpose) override;
+    void generateStatsHook(JsonVariant output) override;
 
     bool handleSetConfigSuccessCallback(JsonVariantConst input, JsonVariant output, ProtocolContext context, char* error, size_t len) override;
 
@@ -93,6 +94,19 @@ class NetworkController : public BaseController
 #endif
 
     bool _mdnsEventRegistered = false;
+
+    // client mode watchdog: restart the connection while it stays down
+    unsigned long _wifiOutageCount = 0;
+    unsigned long _wifiReconnectCount = 0;
+    unsigned long _wifiLastOutageMs = 0;
+    unsigned long _wifiOutageStart = 0;
+    unsigned long _wifiLastAttempt = 0;
+    bool _wifiOutageActive = false;
+
+    // booted in client mode without WiFi: start the services once it is up
+    bool _bootWithoutWifi = false;
+    bool _bootPressed = false;
+    unsigned long _bootPressStart = 0;
     bool _mdnsStarted = false;
 
     // for making a captive portal
@@ -106,7 +120,9 @@ class NetworkController : public BaseController
     static NetworkController* _instance;
 
     void startMDNS();
-    void waitForBootPress();
+    void applyStaticIP();
+    void wifiWatchdog();
+    void checkBootPress();
 
     static void _onImprovErrorStatic(ImprovTypes::Error err);
     static void _onImprovConnectedStatic(const char* ssid, const char* password);

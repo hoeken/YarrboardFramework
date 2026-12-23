@@ -109,23 +109,32 @@ void HTTPController::registerGulpedFiles(const GulpedFile* files[], int count)
 
 bool HTTPController::setup()
 {
-  if (!WiFi.isConnected()) {
-    YBP.println("WiFi not connected.");
-    return false;
-  }
-
+  // No WiFi check here. Without a network interface server->start() fails
+  // and setup() returns false, but the server already exists, so the other
+  // controllers can add their routes to it in their own setup().
   if (!BaseController::setup())
     return false;
   _app.protocol.registerCommand(ADMIN, "generate_self_signed_cert", this, &HTTPController::handleGenerateSelfSignedCert);
 
-  sendMutex = xSemaphoreCreateMutex();
+  // Retry through startFailedControllers() once WiFi is up: start the
+  // servers built by the first attempt. A new server would lose the routes
+  // the other controllers added.
+  if (server != nullptr) {
+    if (redirectServer != nullptr && redirectServer->start() != ESP_OK)
+      YBP.println("⚠️ HTTP redirect server failed to start");
+    return server->start() == ESP_OK;
+  }
+
+  if (sendMutex == NULL)
+    sendMutex = xSemaphoreCreateMutex();
   if (sendMutex == NULL) {
     YBP.println("Failed to create send mutex");
     return false;
   }
 
   // prepare our message queue
-  wsRequests = xQueueCreate(YB_RECEIVE_BUFFER_COUNT, sizeof(WebsocketRequest));
+  if (wsRequests == nullptr)
+    wsRequests = xQueueCreate(YB_RECEIVE_BUFFER_COUNT, sizeof(WebsocketRequest));
   if (wsRequests == 0) {
     YBP.printf("Failed to create queue= %p\n", wsRequests);
     return false;
@@ -144,7 +153,8 @@ bool HTTPController::setup()
       redirectServer->onNotFound([](PsychicRequest* request, PsychicResponse* response) {
         String url = "https://" + request->host() + request->url();
         return response->redirect(url.c_str()); });
-      redirectServer->start();
+      if (redirectServer->start() != ESP_OK)
+        YBP.println("⚠️ HTTP redirect server failed to start");
     } else {
       server = new PsychicHttpServer(80);
       YBP.println("⚠️ HTTP SSL Certificate invalid, falling back to plain HTTP");
@@ -479,6 +489,10 @@ void HTTPController::handleGenerateSelfSignedCert(JsonVariantConst input, JsonVa
 
 void HTTPController::loop()
 {
+  // setup() failed before the queue existed
+  if (wsRequests == nullptr)
+    return;
+
   // process our websockets outside the callback.
   WebsocketRequest request;
   while (xQueueReceive(wsRequests, &request, 0) == pdTRUE) {
